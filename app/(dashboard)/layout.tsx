@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 
-import { getSessionFromCookies } from "@/lib/server/auth-session";
+import { getSessionFromCookies, TransientAuthError } from "@/lib/server/auth-session";
 import AuthGuard from "@/components/auth/AuthGuard";
 import DashboardSidebar from "./components/DashboardSidebar";
 import IntegrationShepherdTour from "./components/IntegrationShepherdTour";
@@ -10,7 +10,13 @@ export default async function DashboardLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const session = await getSessionFromCookies();
+  const session = await getSessionFromCookies().catch((error: unknown) => {
+    if (error instanceof TransientAuthError) return null;
+    throw error;
+  });
+  if (!session) {
+    return <AuthGuard recoverSession />;
+  }
   if (!session.user) {
     redirect("/login");
   }

@@ -42,16 +42,31 @@ const buildDefaultHeaders = (headers?: HeadersInit, body?: BodyInit | null): Hea
 export class ApiClientError extends Error {
   details?: unknown;
 
-  constructor(message: string, details?: unknown) {
+  constructor(message: string, details?: unknown, public readonly status?: number, public readonly retryAfter: string | null = null) {
     super(message);
     this.name = "ApiClientError";
     this.details = details;
   }
 }
 
+export class TransientApiError extends ApiClientError {
+  constructor(message: string, status = 503, retryAfter: string | null = null) {
+    super(message, null, status, retryAfter);
+    this.name = "TransientApiError";
+  }
+}
+
+const responseError = (response: Response, payload: ApiErrorResponse | ApiSuccessResponse<unknown> | null) => {
+  const message = payload?.message ?? "Request failed. Please try again.";
+  if (response.status === 408 || response.status === 429 || response.status >= 500 || response.ok) {
+    return new TransientApiError(message, response.ok ? 502 : response.status, response.headers.get("Retry-After"));
+  }
+  return new ApiClientError(message, payload && "errors" in payload ? payload.errors : null, response.status);
+};
+
 export const isAuthRequiredError = (error: unknown) =>
   error instanceof ApiClientError &&
-  (error.message === AUTH_REQUIRED_MESSAGE || error.message === "Authentication is required.");
+  (error.status === 401 || error.message === AUTH_REQUIRED_MESSAGE || error.message === "Authentication is required.");
 
 const parsePayload = async <T>(response: Response) => {
   return (await response.json().catch(() => null)) as ApiSuccessResponse<T> | ApiErrorResponse | null;
@@ -59,16 +74,25 @@ const parsePayload = async <T>(response: Response) => {
 
 const request = async <T>(path: string, init?: RequestInit): Promise<T> => {
   const headers = buildDefaultHeaders(init?.headers, init?.body);
-  const response = await fetch(path, {
-    ...init,
-    credentials: "same-origin",
-    headers,
-  });
-
-  const payload = await parsePayload<T>(response);
+  const timeout = AbortSignal.timeout(30_000);
+  let response: Response;
+  let payload: ApiSuccessResponse<T> | ApiErrorResponse | null;
+  try {
+    response = await fetch(path, {
+      ...init,
+      credentials: "same-origin",
+      headers,
+      cache: "no-store",
+      signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
+    });
+    payload = await parsePayload<T>(response);
+    if (timeout.aborted) throw new Error("Auth request timed out");
+  } catch {
+    throw new TransientApiError("Authentication service is unavailable. Please try again.", timeout.aborted ? 504 : 503);
+  }
 
   if (!response.ok || !payload?.success) {
-    throw new ApiClientError(payload?.message ?? "Request failed", payload && "errors" in payload ? payload.errors : null);
+    throw responseError(response, payload);
   }
 
   return payload.data;
@@ -95,8 +119,13 @@ export const authApi = {
     });
   },
 
-  getSession() {
-    return request<{ authenticated: boolean; user: AuthUser | null }>("/api/auth/session");
+  async getSession() {
+    const result = await request<{ authenticated: boolean; user: AuthUser | null }>("/api/auth/session");
+    if (!result || typeof result.authenticated !== "boolean" ||
+      (result.authenticated && (!result.user?.id || result.user.status !== "active"))) {
+      throw new TransientApiError("Unable to verify your session. Please try again.", 502);
+    }
+    return result;
   },
 };
 
@@ -104,7 +133,7 @@ export const authStorage = {
   key: CLIENT_SESSION_STORAGE_KEY,
 
   save(session: AuthSession) {
-    window.localStorage.setItem(this.key, JSON.stringify(session));
+    try { window.localStorage.setItem(this.key, JSON.stringify(session)); } catch { /* Storage is optional. */ }
   },
 
   load(): AuthSession | null {
@@ -123,8 +152,10 @@ export const authStorage = {
   },
 
   clear() {
-    window.localStorage.removeItem(this.key);
-    window.localStorage.removeItem(LEGACY_CLIENT_SESSION_STORAGE_KEY);
+    try {
+      window.localStorage.removeItem(this.key);
+      window.localStorage.removeItem(LEGACY_CLIENT_SESSION_STORAGE_KEY);
+    } catch { /* Storage is optional. */ }
   },
 };
 
@@ -142,41 +173,24 @@ export const requestWithAuth = async <T>(path: string, init?: RequestInit): Prom
   const requestPath = `/api/backend${path.startsWith("/") ? path : `/${path}`}`;
   const headers = buildDefaultHeaders(init?.headers, init?.body);
 
-  if (typeof window !== "undefined") {
-    console.info("[requestWithAuth] sending request", {
-      path: requestPath,
-      method: init?.method ?? "GET",
-      hasBody: init?.body != null,
-      contentType: headers instanceof Headers ? headers.get("Content-Type") : undefined,
-    });
-  }
-
-  const response = await fetch(requestPath, {
-    ...init,
-    credentials: "same-origin",
-    headers,
-  });
-
-  if (typeof window !== "undefined") {
-    console.info("[requestWithAuth] received response", {
-      path: requestPath,
-      method: init?.method ?? "GET",
-      status: response.status,
-      ok: response.ok,
-    });
+  let response: Response;
+  try {
+    response = await fetch(requestPath, { ...init, credentials: "same-origin", headers });
+  } catch {
+    throw new TransientApiError("Backend service is unavailable. Please try again.");
   }
 
   const payload = await parsePayload<T>(response);
 
-  if (response.status === 401) {
+  if (response.status === 401 || (response.status === 403 && /account is blocked/i.test(payload?.message ?? ""))) {
     clearStoredSession();
     const message = payload?.message ?? AUTH_REQUIRED_MESSAGE;
     redirectToLogin();
-    throw new ApiClientError(message === "Authentication is required." ? AUTH_REQUIRED_MESSAGE : message);
+    throw new ApiClientError(message === "Authentication is required." ? AUTH_REQUIRED_MESSAGE : message, null, response.status);
   }
 
   if (!response.ok || !payload?.success) {
-    throw new ApiClientError(payload?.message ?? "Request failed", payload && "errors" in payload ? payload.errors : null);
+    throw responseError(response, payload);
   }
 
   return payload.data;

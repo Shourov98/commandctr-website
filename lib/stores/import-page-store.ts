@@ -55,7 +55,6 @@ type ImportPageState = {
   isLoading: boolean;
   isUploading: boolean;
   isBulkDeleting: boolean;
-  isGeneratingAll: boolean;
   busyRecordId: string | null;
   pageMessage: string;
   hasLoadedOnce: boolean;
@@ -67,7 +66,6 @@ type ImportPageState = {
   deleteImportRecord: (recordId: string) => Promise<void>;
   deleteImportRecords: (recordIds: string[]) => Promise<void>;
   deleteAllImportRecords: () => Promise<void>;
-  generateAllImportData: () => Promise<void>;
   uploadAsProduct: (recordId: string) => Promise<void>;
   updateImportListing: (recordId: string, payload: { title?: string; category?: string }) => Promise<void>;
   uploadSourceImage: (recordId: string, file: File) => Promise<void>;
@@ -96,7 +94,6 @@ export const useImportPageStore = create<ImportPageState>()(
       isLoading: false,
       isUploading: false,
       isBulkDeleting: false,
-      isGeneratingAll: false,
       busyRecordId: null,
       pageMessage: "Uploaded import records stay here until you delete them or upload them as products.",
       hasLoadedOnce: false,
@@ -223,30 +220,6 @@ export const useImportPageStore = create<ImportPageState>()(
       });
     } finally {
       set({ isBulkDeleting: false });
-    }
-  },
-  async generateAllImportData() {
-    set({ isGeneratingAll: true });
-    try {
-      const response = await fetch("/api/product-ai/imports/products/generate-data", {
-        method: "POST",
-      });
-      if (!response.ok) {
-        const errorBody = (await response.json().catch(() => null)) as { detail?: string } | null;
-        throw new Error(errorBody?.detail ?? "Could not generate data for imported products.");
-      }
-
-      const payload = (await response.json()) as { processed_count?: number; skipped_count?: number; failed_count?: number; limit?: number };
-      await get().loadPage(get().pagination.page);
-      set({
-        pageMessage: `Generated marketplace text for ${payload.processed_count ?? 0} product(s). Skipped ${payload.skipped_count ?? 0}, failed ${payload.failed_count ?? 0}. Max ${payload.limit ?? 10} eligible products per run.`,
-      });
-    } catch (error) {
-      set({
-        pageMessage: error instanceof Error ? error.message : "Could not generate data for imported products.",
-      });
-    } finally {
-      set({ isGeneratingAll: false });
     }
   },
   async uploadAsProduct(recordId) {

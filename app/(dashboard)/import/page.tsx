@@ -1,11 +1,12 @@
 "use client";
 
-import { AlertTriangle, CheckCircle2, CloudUpload, Edit3, Eye, FileText, Loader2, Search, Sparkles, Trash2, Upload } from "lucide-react";
+import { AlertTriangle, CheckCircle2, CloudUpload, Edit3, Eye, FileText, Loader2, Search, Trash2, Upload } from "lucide-react";
 import Link from "next/link";
 import { ChangeEvent, KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 
 import DuplicateResolveModal from "./DuplicateResolveModal";
 import BulkCutoutPanel from "./BulkCutoutPanel";
+import ImportJobPanel from "./ImportJobPanel";
 import { useImportPageStore, type ImportRow, type ImportStatus } from "@/lib/stores/import-page-store";
 
 type EditableField = "title" | "category";
@@ -48,7 +49,6 @@ export default function ImportPage() {
   const isLoading = useImportPageStore((state) => state.isLoading);
   const isUploading = useImportPageStore((state) => state.isUploading);
   const isBulkDeleting = useImportPageStore((state) => state.isBulkDeleting);
-  const isGeneratingAll = useImportPageStore((state) => state.isGeneratingAll);
   const busyRecordId = useImportPageStore((state) => state.busyRecordId);
   const pageMessage = useImportPageStore((state) => state.pageMessage);
   const hasLoadedOnce = useImportPageStore((state) => state.hasLoadedOnce);
@@ -59,7 +59,6 @@ export default function ImportPage() {
   const deleteImportRecord = useImportPageStore((state) => state.deleteImportRecord);
   const deleteImportRecords = useImportPageStore((state) => state.deleteImportRecords);
   const deleteAllImportRecords = useImportPageStore((state) => state.deleteAllImportRecords);
-  const generateAllImportData = useImportPageStore((state) => state.generateAllImportData);
   const uploadAsProduct = useImportPageStore((state) => state.uploadAsProduct);
   const updateImportListing = useImportPageStore((state) => state.updateImportListing);
   const uploadSourceImage = useImportPageStore((state) => state.uploadSourceImage);
@@ -182,9 +181,6 @@ export default function ImportPage() {
     setSelectedIds([]);
   }
 
-  async function handleGenerateAllData() {
-    await generateAllImportData();
-  }
 
   async function handleImageChange(recordId: string, event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -248,15 +244,6 @@ export default function ImportPage() {
           </div>
           <div className="flex items-center gap-3">
             <button
-              className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-[#c9d8f4] bg-[#eef5ff] px-5 text-sm font-semibold text-[#2f5fa8] disabled:opacity-50"
-              disabled={rows.length === 0 || isGeneratingAll}
-              onClick={() => void handleGenerateAllData()}
-              type="button"
-            >
-              {isGeneratingAll ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-              Generate Text For 10
-            </button>
-            <button
               className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-[#f2c2d2] bg-[#fff2f7] px-5 text-sm font-semibold text-[#c23868] disabled:opacity-50"
               disabled={selectedIds.length === 0 || isBulkDeleting}
               onClick={() => void handleBulkDelete()}
@@ -277,7 +264,9 @@ export default function ImportPage() {
           </div>
         </div>
 
+        <ImportJobPanel kind="text" selectedIds={selectedIds} totalImports={summary.total_imported} onFinished={loadPage} />
         <BulkCutoutPanel selectedIds={selectedIds} totalImports={summary.total_imported} onFinished={loadPage} />
+        <ImportJobPanel kind="shopify-image" selectedIds={selectedIds} totalImports={summary.total_imported} onFinished={loadPage} />
 
         <input accept=".csv,.xlsx,.xls,.pdf" className="hidden" onChange={handleFileChange} ref={inputRef} type="file" />
 
@@ -367,7 +356,7 @@ export default function ImportPage() {
                           tabIndex={0}
                         >
                           {imageUrl ? (
-                            <img alt={row.normalized_title || "Imported product image"} className="h-full w-full object-cover" src={imageUrl} />
+                            <img loading="lazy" alt={row.normalized_title || "Imported product image"} className="h-full w-full object-cover" src={imageUrl} />
                           ) : (
                             <span className="px-3 text-center text-xs font-medium text-[#8ea0bf]">Click to upload image</span>
                           )}

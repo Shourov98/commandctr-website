@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { createAuthSuccessResponse, createBackendResponse } from "@/lib/server/auth-session";
+import { authResponseHeaders, createAuthSuccessResponse, createBackendResponse } from "@/lib/server/auth-session";
 
 export async function POST(request: Request) {
   const body = await request.text();
@@ -33,7 +33,7 @@ export async function POST(request: Request) {
         message: payload?.message ?? "Login failed",
         errors: payload && "errors" in payload ? payload.errors : null,
       },
-      { status: response.status || 500 },
+      { status: response.ok ? 502 : response.status, headers: authResponseHeaders(response) },
     );
   }
 

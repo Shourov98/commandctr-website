@@ -58,3 +58,11 @@ export function productImageUrl(path: string, productId?: string | null): string
   if (productId) return `/api/product-ai/products/${encodeURIComponent(productId)}/image?path=${encodeURIComponent(path)}`;
   return `/api/product-ai/image?path=${encodeURIComponent(path)}`;
 }
+
+
+export type ImportImageKind = "source" | "transparent_cutout" | "amazon" | "ebay" | "etsy" | "tiktok" | "shopify";
+
+export function importImageUrl(recordId: string, kind: ImportImageKind, revision?: string): string {
+  const url = "/api/product-ai/imports/products/" + encodeURIComponent(recordId) + "/image?kind=" + encodeURIComponent(kind);
+  return revision ? url + "&v=" + encodeURIComponent(revision) : url;
+}

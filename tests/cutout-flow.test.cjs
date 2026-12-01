@@ -19,7 +19,7 @@ function runHandler(overrides={}) {
     absolute_path:"/tmp/run/cutout.png",validation:{passed:true}}}}};
   const context={
     module:{exports:{}},FormData,File,Error,
-    isImportMode:false,productId:null,sourceTitle:"",draft:{images:{source:{absolute_path:"",relative_path:""}}},
+    isImportMode:false,currentImportRecordId:null,productId:null,sourceTitle:"",draft:{images:{source:{absolute_path:"",relative_path:""}}},
     selectedImage:new File(["source"],"shoe.png",{type:"image/png"}),
     setIsUploadingSourceImage:value=>events.busy.push(value),
     setStatusMessage:message=>events.messages.push(message),

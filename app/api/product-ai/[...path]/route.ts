@@ -2,7 +2,7 @@ import { writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
 
-import { clearCookiesOnResponse, getSessionFromCookies, setCookiesOnResponse } from "@/lib/server/auth-session";
+import { clearCookiesOnResponse, createTransientAuthResponse, getSessionFromCookies, setCookiesOnResponse, TransientAuthError } from "@/lib/server/auth-session";
 
 const DEFAULT_BACKEND_BASE_URL = "http://127.0.0.1:8000/api";
 const DEFAULT_PROXY_TIMEOUT_MS = 10 * 60 * 1000;
@@ -18,13 +18,26 @@ function getProxyTimeoutMs() {
   return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_PROXY_TIMEOUT_MS;
 }
 
-async function forwardRequest(request: NextRequest, pathSegments: string[]) {
-  const session = await getSessionFromCookies();
+async function getProxySession() {
+  let session;
+  try {
+    session = await getSessionFromCookies();
+  } catch (error) {
+    if (error instanceof TransientAuthError) return createTransientAuthResponse(error);
+    throw error;
+  }
   if (!session.user || !session.accessToken) {
     const response = NextResponse.json({ detail: "Authorization token is required." }, { status: 401 });
     clearCookiesOnResponse(response);
     return response;
   }
+
+  return session;
+}
+
+async function forwardRequest(request: NextRequest, pathSegments: string[]) {
+  const session = await getProxySession();
+  if (session instanceof NextResponse) return session;
 
   const backendBaseUrl = getBackendBaseUrl();
   const upstreamUrl = new URL(`${backendBaseUrl.replace(/\/$/, "")}/${pathSegments.join("/")}`);
@@ -36,6 +49,7 @@ async function forwardRequest(request: NextRequest, pathSegments: string[]) {
   });
 
   const headers = new Headers(request.headers);
+  headers.delete("cookie");
   headers.delete("host");
   headers.delete("connection");
   headers.delete("content-length");
@@ -70,7 +84,7 @@ async function forwardRequest(request: NextRequest, pathSegments: string[]) {
         message.includes("TimeoutError") ||
         message.includes("aborted"));
 
-    return NextResponse.json(
+    const response = NextResponse.json(
       {
         detail: isConnRefused
           ? "Product AI backend service is offline or unreachable."
@@ -80,9 +94,13 @@ async function forwardRequest(request: NextRequest, pathSegments: string[]) {
       },
       { status: isConnRefused ? 503 : isTimeout ? 504 : 502 },
     );
+    if (session.refreshed && session.accessToken) setCookiesOnResponse(response, { accessToken: session.accessToken });
+    return response;
   }
 
   const responseHeaders = new Headers(upstreamResponse.headers);
+  responseHeaders.delete("set-cookie");
+  responseHeaders.set("Cache-Control", "no-store");
   responseHeaders.delete("content-encoding");
   responseHeaders.delete("content-length");
   responseHeaders.delete("transfer-encoding");
@@ -93,7 +111,7 @@ async function forwardRequest(request: NextRequest, pathSegments: string[]) {
     headers: responseHeaders,
   });
 
-  if (session.refreshed) {
+  if (session.refreshed && session.accessToken) {
     setCookiesOnResponse(response, { accessToken: session.accessToken });
   }
 
@@ -113,6 +131,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
   const { path: pathSegments } = await context.params;
 
   if (pathSegments && pathSegments.length === 2 && pathSegments[0] === "image" && pathSegments[1] === "upload") {
+    const session = await getProxySession();
+    if (session instanceof NextResponse) return session;
     try {
       const formData = await request.formData();
       const file = formData.get("file") as File | null;
@@ -142,10 +162,12 @@ export async function POST(request: NextRequest, context: RouteContext) {
       // Return the path formatted for the image proxy
       const relativePath = filename;
       
-      return NextResponse.json({
+      const response = NextResponse.json({
         relative_path: relativePath,
         absolute_path: targetPath,
       });
+      if (session.refreshed && session.accessToken) setCookiesOnResponse(response, { accessToken: session.accessToken });
+      return response;
     } catch (error) {
       const message = error instanceof Error ? error.message : "Image upload failed.";
       return NextResponse.json({ detail: message }, { status: 500 });

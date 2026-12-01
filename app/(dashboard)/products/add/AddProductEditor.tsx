@@ -46,7 +46,7 @@ import AmazonDraftPreview from "./AmazonDraftPreview";
 import AmazonOfferReferences, { type AmazonOfferEvidence } from "./AmazonOfferReferences";
 
 import { ApiClientError, authStorage } from "@/lib/auth";
-import { amazonComparisonOptions, canApplyAmazonPrice, productFact, productImageUrl } from "@/lib/amazon-ai";
+import { amazonComparisonOptions, canApplyAmazonPrice, productFact, productImageUrl, importImageUrl } from "@/lib/amazon-ai";
 import { ebayApi } from "@/lib/ebay";
 import { prepareProductAiImageUpload } from "@/lib/product-ai-upload";
 import { productsApi, type ProductCreatePayload, type ProductListItem } from "@/lib/products";
@@ -278,6 +278,7 @@ type ApiRecord = {
 
 type ImportApiRecord = {
   id: string;
+  updated_at: string;
   status: string;
   linked_product_id?: string | null;
   product: ApiProduct;
@@ -1557,9 +1558,10 @@ async function fetchSourceImageAsFile(
   fallbackName = "source.png",
   signal?: AbortSignal,
   productId?: string | null,
+  importRecordId?: string | null,
 ): Promise<File | null> {
   if (!pathValue) return null;
-  const url = productImageUrl(pathValue, productId);
+  const url = importRecordId ? importImageUrl(importRecordId, "source") : productImageUrl(pathValue, productId);
   if (!url) return null;
   try {
     const response = await fetch(url, { cache: "no-store", signal });
@@ -1989,7 +1991,7 @@ function ProductPreview({
   return (
     <div className="flex aspect-[4/3] items-center justify-center rounded-2xl border border-dashed border-[#d4ddec] bg-[#f8fbff] p-4 text-center text-xs text-[#667a99]">
       {hasLoadError
-        ? "Preview file is not reachable from this local app. This usually happens when the draft was generated on the remote Product AI service and the image only exists on that server."
+        ? "Image preview could not be loaded. Check that the image is saved and the AI service is reachable, then reload the product."
         : `${backgroundLabel} preview will appear here after generation.`}
     </div>
   );
@@ -3223,9 +3225,17 @@ export default function AddProductEditor({
     }
   }
 
-  function imageUrlFor(pathValue: string) {
+  function imageUrlFor(pathValue: string, imageKey?: ImageCardKey) {
+    if (!pathValue) return null;
+    if (isImportMode && currentImportRecordId) {
+      const kind = imageKey ?? (Object.keys(draft.images) as ImageCardKey[]).find((key) => {
+        const asset = draft.images[key];
+        return asset && (asset.absolute_path === pathValue || asset.relative_path === pathValue);
+      });
+      return kind ? importImageUrl(currentImportRecordId, kind, imageRevision) : null;
+    }
     const url = productImageUrl(pathValue, productId);
-    return url && imageRevision ? `${url}&v=${encodeURIComponent(imageRevision)}` : url;
+    return url && imageRevision ? url + "&v=" + encodeURIComponent(imageRevision) : url;
   }
 
   function syncPublishPriceFromPricing(pricing: ApiProductPricingSnapshot["markets"][number] | null | undefined) {
@@ -3290,7 +3300,7 @@ export default function AddProductEditor({
       return null;
     }
 
-    const src = imageUrlFor(sourcePath);
+    const src = imageUrlFor(sourcePath, "source");
     if (!src) {
       return null;
     }
@@ -4192,13 +4202,8 @@ export default function AddProductEditor({
 
   function applyImportRecord(record: ImportApiRecord, message: string) {
     setImportRecordId(record.id);
+    setImageRevision(record.updated_at);
     const mergedImages = { ...record.product.images };
-    const keys: ImageCardKey[] = ["source", "transparent_cutout", "amazon", "ebay", "etsy", "tiktok", "shopify"];
-    keys.forEach((k) => {
-      if (!mergedImages[k]?.absolute_path && draft.images[k]?.absolute_path) {
-        mergedImages[k] = draft.images[k];
-      }
-    });
     const mergedProduct = {
       ...record.product,
       images: mergedImages,
@@ -5535,7 +5540,7 @@ export default function AddProductEditor({
       // the original source image remains in the saved draft. Reuse it so the
       // global Generate AI button can be used repeatedly without re-uploading.
       const sourcePath = draft.images.source?.absolute_path || draft.images.source?.relative_path || "";
-      finalImage = finalImage || await fetchSourceImageAsFile(sourcePath, "saved_source.png", controller.signal, productId);
+      finalImage = finalImage || await fetchSourceImageAsFile(sourcePath, "saved_source.png", controller.signal, productId, currentImportRecordId);
       if (controller.signal.aborted) {
         return false;
       }
@@ -5651,7 +5656,7 @@ export default function AddProductEditor({
       // local image proxy and turn it into a File for the multipart upload.
       const sourcePath = draft.images.source?.absolute_path || "";
       const sourceImageFile = sourcePath
-        ? await fetchSourceImageAsFile(sourcePath, "imported_source.png", undefined, productId)
+        ? await fetchSourceImageAsFile(sourcePath, "imported_source.png", undefined, productId, currentImportRecordId)
         : null;
 
       if (!sourceImageFile) {
@@ -5704,7 +5709,7 @@ export default function AddProductEditor({
       // image so Text Only can be used repeatedly on the same product.
       const sourcePath = draft.images.source?.absolute_path || draft.images.source?.relative_path || "";
       const sourceImageFile = selectedImage
-        || await fetchSourceImageAsFile(sourcePath, "saved_source.png", controller.signal, productId);
+        || await fetchSourceImageAsFile(sourcePath, "saved_source.png", controller.signal, productId, currentImportRecordId);
       if (controller.signal.aborted) {
         return;
       }
@@ -6352,7 +6357,7 @@ export default function AddProductEditor({
     setIsUploadingSourceImage(true);
     setStatusMessage("Removing the background from the source image...");
     try {
-      const file = selectedImage || await fetchSourceImageAsFile(sourcePath, "saved_source.png", undefined, productId);
+      const file = selectedImage || await fetchSourceImageAsFile(sourcePath, "saved_source.png", undefined, productId, currentImportRecordId);
       if (!file) throw new Error("Choose a source image first.");
       const formData = new FormData();
       formData.append("image", file);
@@ -6411,7 +6416,7 @@ export default function AddProductEditor({
       return;
     }
     try {
-      const src = imageUrlFor(pathValue);
+      const src = imageUrlFor(pathValue, key);
       if (!src) return;
       const isCrossOrigin =
         typeof window !== "undefined" && new URL(src, window.location.href).origin !== window.location.origin;
@@ -6437,7 +6442,7 @@ export default function AddProductEditor({
       window.URL.revokeObjectURL(url);
       setStatusMessage(`Downloaded image: ${filename}`);
     } catch (error) {
-      const src = imageUrlFor(pathValue);
+      const src = imageUrlFor(pathValue, key);
       if (!src) {
         setStatusMessage(`Download failed: ${error instanceof Error ? error.message : "Unknown error"}`);
         return;
@@ -6465,7 +6470,7 @@ export default function AddProductEditor({
         const pathValue = card.image?.absolute_path || card.image?.relative_path;
         if (!pathValue) continue;
 
-        const src = imageUrlFor(pathValue);
+        const src = imageUrlFor(pathValue, card.key);
         if (!src) continue;
 
         const response = await fetch(src);
@@ -8217,7 +8222,7 @@ export default function AddProductEditor({
                             <div className="relative group overflow-hidden rounded-xl border border-[#dbe2ee] bg-slate-50 flex items-center justify-center p-2 aspect-[4/3]">
                               {/* eslint-disable-next-line @next/next/no-img-element */}
                               <img
-                                src={imageUrlFor(draft.images.shopify.absolute_path || draft.images.shopify.relative_path) || ""}
+                                src={imageUrlFor(draft.images.shopify.absolute_path || draft.images.shopify.relative_path, "shopify") || ""}
                                 alt="Shopify product"
                                 className="max-h-full max-w-full object-contain"
                               />
@@ -9522,7 +9527,7 @@ export default function AddProductEditor({
                                               {draft.images.shopify?.absolute_path ? (
                                                 /* eslint-disable-next-line @next/next/no-img-element */
                                                 <img
-                                                  src={imageUrlFor(draft.images.shopify.absolute_path) ?? undefined}
+                                                  src={imageUrlFor(draft.images.shopify.absolute_path, "shopify") ?? undefined}
                                                   alt={variant.title}
                                                   className="h-full w-full object-cover"
                                                 />
@@ -10816,7 +10821,7 @@ export default function AddProductEditor({
                                 alt={label}
                                 backgroundLabel={image?.validation?.expected_background ?? "Image"}
                                 image={image}
-                                previewSrc={imageUrlFor(image?.absolute_path || image?.relative_path || "")}
+                                previewSrc={imageUrlFor(image?.absolute_path || image?.relative_path || "", key)}
                               />
                             </div>
                           ) : key === "source" && selectedImagePreviewUrl ? (
