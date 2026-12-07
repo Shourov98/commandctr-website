@@ -3,11 +3,11 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "node scripts/dev.mjs",
-    "dev:raw": "node scripts/dev.mjs",
-    "dev:turbo": "next dev",
-    "build": "next build",
-    "start": "next start",
+    "dev": "node initiate && node scripts/dev.mjs",
+    "dev:raw": "node initiate && node scripts/dev.mjs",
+    "dev:turbo": "node initiate && next dev",
+    "build": "node initiate && next build",
+    "start": "node initiate && next start",
     "lint": "eslint",
     "generate:product": "node scripts/generate-product-package.mjs"
   },
